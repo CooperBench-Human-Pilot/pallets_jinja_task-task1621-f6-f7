@@ -184,7 +184,7 @@ class FileSystemLoader(BaseLoader):
         if not isinstance(searchpath, abc.Iterable) or isinstance(searchpath, str):
             searchpath = [searchpath]
 
-        self.searchpath = [os.fspath(p) for p in searchpath]
+        self.searchpath = [os.path.expanduser(os.path.expandvars(os.fspath(p))) for p in searchpath]
         self.encoding = encoding
         self.followlinks = followlinks
 
