@@ -71,6 +71,23 @@ class BaseLoader:
     #: .. versionadded:: 2.4
     has_source_access = True
 
+    #: An optional callable applied to a requested template path before it is
+    #: resolved. It receives the original path string and must return the
+    #: transformed path string to use for the actual lookup. ``None`` disables
+    #: transformation. Set per-instance via the ``path_transform`` argument.
+    #:
+    #: .. versionadded:: 3.2
+    path_transform: t.Optional[t.Callable[[str], str]] = None
+
+    def _transform_path(self, template: str) -> str:
+        """Apply :attr:`path_transform` to ``template`` if one is set,
+        otherwise return the path unchanged. Any exception raised by the
+        transform propagates to the caller.
+        """
+        if self.path_transform is not None:
+            return self.path_transform(template)
+        return template
+
     def get_source(
         self, environment: "Environment", template: str
     ) -> t.Tuple[str, t.Optional[str], t.Optional[t.Callable[[], bool]]]:
@@ -170,6 +187,11 @@ class FileSystemLoader(BaseLoader):
     :param encoding: Use this encoding to read the text from template
         files.
     :param followlinks: Follow symbolic links in the path.
+    :param path_transform: Optional callable applied to a requested
+        template path before it is resolved against the search path.
+
+    .. versionchanged:: 3.2
+        Added the ``path_transform`` parameter.
 
     .. versionchanged:: 2.8
         Added the ``followlinks`` parameter.
@@ -180,6 +202,7 @@ class FileSystemLoader(BaseLoader):
         searchpath: t.Union[str, os.PathLike, t.Sequence[t.Union[str, os.PathLike]]],
         encoding: str = "utf-8",
         followlinks: bool = False,
+        path_transform: t.Optional[t.Callable[[str], str]] = None,
     ) -> None:
         if not isinstance(searchpath, abc.Iterable) or isinstance(searchpath, str):
             searchpath = [searchpath]
@@ -187,11 +210,12 @@ class FileSystemLoader(BaseLoader):
         self.searchpath = [os.fspath(p) for p in searchpath]
         self.encoding = encoding
         self.followlinks = followlinks
+        self.path_transform = path_transform
 
     def get_source(
         self, environment: "Environment", template: str
     ) -> t.Tuple[str, str, t.Callable[[], bool]]:
-        pieces = split_template_path(template)
+        pieces = split_template_path(self._transform_path(template))
         for searchpath in self.searchpath:
             filename = os.path.join(searchpath, *pieces)
             f = open_if_exists(filename)
@@ -239,6 +263,8 @@ class PackageLoader(BaseLoader):
     :param package_path: Directory within the imported package that
         contains the templates.
     :param encoding: Encoding of template files.
+    :param path_transform: Optional callable applied to a requested
+        template path before it is resolved within the package.
 
     The following example looks up templates in the ``pages`` directory
     within the ``project.ui`` package.
@@ -260,6 +286,9 @@ class PackageLoader(BaseLoader):
     .. versionchanged:: 3.0
         No longer uses ``setuptools`` as a dependency.
 
+    .. versionchanged:: 3.2
+        Added the ``path_transform`` parameter.
+
     .. versionchanged:: 3.0
         Limited PEP 420 namespace package support.
     """
@@ -269,6 +298,7 @@ class PackageLoader(BaseLoader):
         package_name: str,
         package_path: "str" = "templates",
         encoding: str = "utf-8",
+        path_transform: t.Optional[t.Callable[[str], str]] = None,
     ) -> None:
         package_path = os.path.normpath(package_path).rstrip(os.path.sep)
 
@@ -281,6 +311,7 @@ class PackageLoader(BaseLoader):
         self.package_path = package_path
         self.package_name = package_name
         self.encoding = encoding
+        self.path_transform = path_transform
 
         # Make sure the package exists. This also makes namespace
         # packages work, otherwise get_loader returns None.
@@ -326,7 +357,9 @@ class PackageLoader(BaseLoader):
     def get_source(
         self, environment: "Environment", template: str
     ) -> t.Tuple[str, str, t.Optional[t.Callable[[], bool]]]:
-        p = os.path.join(self._template_root, *split_template_path(template))
+        p = os.path.join(
+            self._template_root, *split_template_path(self._transform_path(template))
+        )
         up_to_date: t.Optional[t.Callable[[], bool]]
 
         if self._archive is None:
@@ -399,17 +432,30 @@ class DictLoader(BaseLoader):
     >>> loader = DictLoader({'index.html': 'source here'})
 
     Because auto reloading is rarely useful this is disabled per default.
+
+    :param mapping: Maps template names to template source strings.
+    :param path_transform: Optional callable applied to a requested
+        template path before it is looked up in the mapping.
+
+    .. versionchanged:: 3.2
+        Added the ``path_transform`` parameter.
     """
 
-    def __init__(self, mapping: t.Mapping[str, str]) -> None:
+    def __init__(
+        self,
+        mapping: t.Mapping[str, str],
+        path_transform: t.Optional[t.Callable[[str], str]] = None,
+    ) -> None:
         self.mapping = mapping
+        self.path_transform = path_transform
 
     def get_source(
         self, environment: "Environment", template: str
     ) -> t.Tuple[str, None, t.Callable[[], bool]]:
-        if template in self.mapping:
-            source = self.mapping[template]
-            return source, None, lambda: source == self.mapping.get(template)
+        path = self._transform_path(template)
+        if path in self.mapping:
+            source = self.mapping[path]
+            return source, None, lambda: source == self.mapping.get(path)
         raise TemplateNotFound(template)
 
     def list_templates(self) -> t.List[str]:
@@ -432,6 +478,14 @@ class FunctionLoader(BaseLoader):
     and has to return `True` if the template is still up to date.  For more
     details have a look at :meth:`BaseLoader.get_source` which has the same
     return value.
+
+    :param load_func: Called with the (possibly transformed) template name
+        to load the template source.
+    :param path_transform: Optional callable applied to a requested
+        template path before it is passed to ``load_func``.
+
+    .. versionchanged:: 3.2
+        Added the ``path_transform`` parameter.
     """
 
     def __init__(
@@ -444,13 +498,15 @@ class FunctionLoader(BaseLoader):
                 ]
             ],
         ],
+        path_transform: t.Optional[t.Callable[[str], str]] = None,
     ) -> None:
         self.load_func = load_func
+        self.path_transform = path_transform
 
     def get_source(
         self, environment: "Environment", template: str
     ) -> t.Tuple[str, t.Optional[str], t.Optional[t.Callable[[], bool]]]:
-        rv = self.load_func(template)
+        rv = self.load_func(self._transform_path(template))
 
         if rv is None:
             raise TemplateNotFound(template)
@@ -474,17 +530,28 @@ class PrefixLoader(BaseLoader):
 
     By loading ``'app1/index.html'`` the file from the app1 package is loaded,
     by loading ``'app2/index.html'`` the file from the second.
+
+    The ``path_transform`` callable, if given, is applied to the requested
+    template path at the top level before the prefix is split off and the
+    request is delegated to the matching child loader.
+
+    .. versionchanged:: 3.2
+        Added the ``path_transform`` parameter.
     """
 
     def __init__(
-        self, mapping: t.Mapping[str, BaseLoader], delimiter: str = "/"
+        self,
+        mapping: t.Mapping[str, BaseLoader],
+        delimiter: str = "/",
+        path_transform: t.Optional[t.Callable[[str], str]] = None,
     ) -> None:
         self.mapping = mapping
         self.delimiter = delimiter
+        self.path_transform = path_transform
 
     def get_loader(self, template: str) -> t.Tuple[BaseLoader, str]:
         try:
-            prefix, name = template.split(self.delimiter, 1)
+            prefix, name = self._transform_path(template).split(self.delimiter, 1)
             loader = self.mapping[prefix]
         except (ValueError, KeyError) as e:
             raise TemplateNotFound(template) from e
@@ -536,17 +603,30 @@ class ChoiceLoader(BaseLoader):
 
     This is useful if you want to allow users to override builtin templates
     from a different location.
+
+    The ``path_transform`` callable, if given, is applied to the requested
+    template path at the top level before the request is delegated to each
+    child loader in turn.
+
+    .. versionchanged:: 3.2
+        Added the ``path_transform`` parameter.
     """
 
-    def __init__(self, loaders: t.Sequence[BaseLoader]) -> None:
+    def __init__(
+        self,
+        loaders: t.Sequence[BaseLoader],
+        path_transform: t.Optional[t.Callable[[str], str]] = None,
+    ) -> None:
         self.loaders = loaders
+        self.path_transform = path_transform
 
     def get_source(
         self, environment: "Environment", template: str
     ) -> t.Tuple[str, t.Optional[str], t.Optional[t.Callable[[], bool]]]:
+        path = self._transform_path(template)
         for loader in self.loaders:
             try:
-                return loader.get_source(environment, template)
+                return loader.get_source(environment, path)
             except TemplateNotFound:
                 pass
         raise TemplateNotFound(template)
@@ -558,9 +638,10 @@ class ChoiceLoader(BaseLoader):
         name: str,
         globals: t.Optional[t.MutableMapping[str, t.Any]] = None,
     ) -> "Template":
+        path = self._transform_path(name)
         for loader in self.loaders:
             try:
-                return loader.load(environment, name, globals)
+                return loader.load(environment, path, globals)
             except TemplateNotFound:
                 pass
         raise TemplateNotFound(name)
